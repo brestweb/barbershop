@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>BLADE &amp; TIMBER, барбершоп в Бресте</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=Oswald:wght@500;700&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <header class="header">
+        <div>
+            <a class="logo" href="#home">BLADE &amp; TIMBER</a>
+            <div class="status" id="status"></div>
+            <small>г. Брест, ул. Советская, 00</small>
+        </div>
+        <a class="btn small" href="#booking">Записаться</a>
+    </header>
+
+    <main>
+        <section id="home" class="hero">
+            <h1>Мужской клуб, где стригут без спешки</h1>
+            <p>Дерево, кожа, острые лезвия и мастера, которые помнят, как вы любите.</p>
+            <ul class="stats">
+                <li><b>4.9★</b>рейтинг</li>
+                <li><b>3500+</b>клиентов</li>
+                <li><b>0 BYN</b>кофе / виски</li>
+            </ul>
+            <a class="btn wide" href="#booking">Записаться в 2 клика</a>
+        </section>
+
+        <section class="promo">
+            <div>
+                <h2>Первый визит −20%</h2>
+                <p>Назовите промокод мастеру.</p>
+            </div>
+            <button class="code" id="promo" type="button">FIRST20</button>
+        </section>
+
+        <section id="services">
+            <h2>Услуги и цены</h2>
+            <div class="tabs" id="tabs"></div>
+            <div id="serviceList" class="grid"></div>
+        </section>
+
+        <section id="masters">
+            <h2>Мастера</h2>
+            <div id="masterList" class="grid"></div>
+        </section>
+
+        <section id="booking" class="card">
+            <h2>Онлайн-запись</h2>
+            <form id="form" novalidate>
+                <label>Услуга <select id="service"></select></label>
+                <label>Мастер <select id="master"></select></label>
+                <p class="hint" id="hint" hidden></p>
+                <div class="loader" id="loader" hidden>Проверяем свободное время…</div>
+                <div class="days" id="days"></div>
+                <div class="slots" id="slots"></div>
+                <button class="btn ghost wide" id="waitBtn" type="button">Записаться в лист ожидания</button>
+                <label>Имя <input id="name" autocomplete="name" maxlength="50"></label>
+                <label>Телефон <input id="phone" type="tel" inputmode="tel" autocomplete="tel"
+                        placeholder="+375 (__) ___-__-__"></label>
+                <button class="btn wide" id="submit">Подтвердить запись</button>
+            </form>
+            <div id="done" hidden></div>
+        </section>
+    </main>
+
+    <nav class="tabbar">
+        <a href="#home"><span>🏠</span>Главная</a>
+        <a href="#services"><span>✂️</span>Услуги</a>
+        <a href="#masters"><span>💈</span>Мастера</a>
+        <a href="#booking"><span>📅</span>Запись</a>
+    </nav>
+    <div class="toast" id="toast" role="status"></div>
+    <script src="script.js"></script>
+</body>
+
+</html>
