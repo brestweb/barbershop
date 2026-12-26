@@ -24,7 +24,12 @@ html {
     scroll-padding-top: 100px;
 }
 
+html {
+    background: var(--bg);
+}
+
 body {
+    padding-bottom: calc(95px + env(safe-area-inset-bottom, 0px));
     background: var(--bg);
     color: var(--text);
     font: 15px/1.5 Inter, system-ui, sans-serif;
@@ -70,6 +75,7 @@ main {
     justify-content: space-between;
     align-items: center;
     background: var(--bg);
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
 }
 
 .logo {
@@ -304,10 +310,6 @@ select {
 }
 
 @media (max-width: 700px) {
-    main {
-        padding-bottom: calc(90px + env(safe-area-inset-bottom));
-    }
-
     .header .btn {
         padding: 8px 10px;
         font-size: 13px;

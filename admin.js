@@ -1,4 +1,5 @@
-const ADMIN_PIN = '2026';
+// Web API Key из настроек проекта Firebase (не секрет)
+const FIREBASE_API_KEY = '9ea5aUSccJXIYQUyUhAWvcVAR4V2';
 // Тот же URL, что и в script.js
 const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebasedatabase.app';
 
@@ -14,12 +15,51 @@ const day = (shift = 0) => new Date(Date.now() + 3 * 3600000 + shift * 86400000)
 let bookings = {};
 let schedule = {};
 
+let session = JSON.parse(localStorage.getItem('session') || 'null');
+
+function saveSession(idToken, refreshToken, seconds) {
+    session = { idToken, refreshToken, expires: Date.now() + (seconds - 60) * 1000 };
+    localStorage.setItem('session', JSON.stringify(session));
+}
+
+function logout() {
+    session = null;
+    localStorage.removeItem('session');
+    bookings = {};
+    $('cards').innerHTML = '';
+    $('app').hidden = true;
+    $('login').hidden = false;
+}
+
+async function getToken(force = false) {
+    if (!session) throw new Error('Войдите заново');
+    if (!force && Date.now() < session.expires) return session.idToken;
+    const response = await fetch(`https://securetoken.googleapis.com/v1/token?key=${FIREBASE_API_KEY}`, {
+        method: 'POST',
+        body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: session.refreshToken })
+    });
+    const result = await response.json();
+    if (!response.ok) {
+        // 400: токен отозван; при сбое сети вход не сбрасываем
+        if (response.status === 400) logout();
+        throw new Error('Не удалось обновить вход');
+    }
+    saveSession(result.id_token, result.refresh_token, Number(result.expires_in));
+    return session.idToken;
+}
+
 async function api(path, options = {}) {
-    const response = await fetch(`${FIREBASE_URL}/${path}.json`, { cache: 'no-store', ...options });
-    if (response.status === 412) throw new Error('Это время уже занято');
+    const auth = encodeURIComponent(await getToken());
+    const response = await fetch(`${FIREBASE_URL}/${path}.json?auth=${auth}`, { cache: 'no-store', ...options });
+    if (response.status === 401 || response.status === 403) {
+        throw new Error('База отклонила запрос: время уже занято или нет прав');
+    }
     if (!response.ok) throw new Error('Ошибка базы: ' + response.status);
     return response.json();
 }
+
+const slotKey = b => `${b.master}_${b.date}_${b.time.replace(':', '-')}`;
+const slotOf = b => ({ master: b.master, date: b.date, time: b.time });
 
 // Показывает ошибку вместо тихого сбоя
 async function run(task, success = '') {
@@ -34,7 +74,16 @@ async function run(task, success = '') {
 
 async function load() {
     if (!FIREBASE_URL.startsWith('https://')) throw new Error('Вставьте FIREBASE_URL в admin.js');
-    [bookings, schedule] = (await Promise.all([api('bookings'), api('schedule')])).map(x => x || {});
+    let busy;
+    [bookings, schedule, busy] = (await Promise.all(['bookings', 'schedule', 'busy'].map(p => api(p))))
+        .map(x => x || {});
+    // Старые записи без отметки о занятости: добавляем её
+    for (const b of Object.values(bookings)) {
+        if (b.type === 'booking' && b.date >= day() && !busy[slotKey(b)]) {
+            await api('busy/' + encodeURIComponent(slotKey(b)), { method: 'PUT', body: JSON.stringify(slotOf(b)) });
+            busy[slotKey(b)] = slotOf(b);
+        }
+    }
     renderCards();
     renderPlan();
 }
@@ -111,11 +160,24 @@ $('filter').innerHTML += options(MASTERS);
 $('mService').innerHTML = options(SERVICES);
 $('mDate').value = $('mDate').min = $('pDate').value = $('pDate').min = day();
 
-$('login').onsubmit = event => {
+$('login').onsubmit = async event => {
     event.preventDefault();
-    if ($('pin').value !== ADMIN_PIN) return alert('Неверный пин-код');
-    sessionStorage.setItem('admin', '1');
-    enter();
+    $('loginError').textContent = 'Входим…';
+    try {
+        const response = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: $('email').value.trim(), password: $('password').value, returnSecureToken: true })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error();
+        saveSession(result.idToken, result.refreshToken, Number(result.expiresIn));
+        $('password').value = $('loginError').textContent = '';
+        enter();
+    } catch {
+        $('loginError').textContent = 'Не удалось войти. Проверьте email, пароль, ключ и интернет.';
+    }
 };
 $('period').onchange = $('filter').onchange = renderCards;
 $('pMaster').onchange = $('pDate').onchange = renderPlan;
@@ -136,11 +198,10 @@ $('manual').onsubmit = event => {
     const button = event.submitter;
     button.disabled = true;
     run(async () => {
-        const key = `${data.master}_${data.date}_${data.time.replace(':', '-')}`;
-        await api('bookings/' + encodeURIComponent(key), {
-            method: 'PUT',
-            headers: { 'if-match': 'null_etag' },
-            body: JSON.stringify(data)
+        const key = slotKey(data);
+        await api('', {
+            method: 'PATCH',
+            body: JSON.stringify({ [`bookings/${key}`]: data, [`busy/${key}`]: slotOf(data) })
         });
         $('mName').value = $('mPhone').value = '';
         await load();
@@ -150,6 +211,7 @@ $('manual').onsubmit = event => {
 document.addEventListener('click', event => {
     const el = event.target.closest('button');
     if (!el) return;
+    if (el.id === 'logout') return logout();
     const d = el.dataset;
     if (el.id === 'tabList' || el.id === 'tabPlan') {
         const list = el.id === 'tabList';
@@ -162,7 +224,11 @@ document.addEventListener('click', event => {
     if (el.id === 'toggle') $('manual').hidden = !$('manual').hidden;
     if (d.cancel && confirm('Отменить эту запись?')) {
         run(async () => {
-            await api('bookings/' + encodeURIComponent(d.cancel), { method: 'DELETE' });
+            // null удаляет анкету и освобождает слот одним запросом
+            await api('', {
+                method: 'PATCH',
+                body: JSON.stringify({ [`bookings/${d.cancel}`]: null, [`busy/${d.cancel}`]: null })
+            });
             await load();
         }, 'Запись отменена');
     }
@@ -182,4 +248,11 @@ document.addEventListener('click', event => {
     }
 });
 
-if (sessionStorage.getItem('admin')) enter();
+// Тихий вход по сохранённому токену
+if (session) {
+    getToken(true).then(enter, error => {
+        if (session) enter(); // нет сети: покажем панель с сообщением об ошибке
+    });
+} else {
+    $('login').hidden = false;
+}

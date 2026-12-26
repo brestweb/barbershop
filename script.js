@@ -1,9 +1,8 @@
 // URL базы Firebase Realtime Database, без "/" в конце
 const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebasedatabase.app';
-// Токен бота от @BotFather (виден всем, кто откроет код сайта!)
-const BOT_TOKEN = '9022542008:AAH5WJe5szihTKexeb_Z25g-D282B_v_eOM';
-// ID чата, куда приходят заявки
-const CHAT_ID = '-5341334678';
+// Адрес Cloudflare Worker: токен бота хранится только там
+const TG_WORKER_URL = 'https://barbershop.slavamatsk.workers.dev';
+
 // Фото для уведомления в Telegram (Unsplash, автор Joshua Lawrence)
 const PHOTO_URL = 'https://images.unsplash.com/photo-1621645582931-d1d3e6564943?fm=jpg&q=80&w=1200&fit=crop';
 // Используется только в демо-режиме, пока FIREBASE_URL не заполнен
@@ -22,7 +21,7 @@ const MASTERS = [
 
 const $ = id => document.getElementById(id);
 const hasDb = FIREBASE_URL.startsWith('https://');
-const hasBot = !BOT_TOKEN.startsWith('ВСТАВЬТЕ') && !CHAT_ID.startsWith('ВСТАВЬТЕ');
+const hasBot = TG_WORKER_URL.startsWith('https://');
 let booked = [];
 let schedule = {};
 let failed = false;
@@ -104,14 +103,14 @@ function autoJump() {
 
 async function load() {
     const master = $('master').value;
-    const [bookings, plan] = await Promise.all(['bookings', 'schedule/' + encodeURIComponent(master)].map(async path => {
+    const [bookings, plan] = await Promise.all(['busy', 'schedule/' + encodeURIComponent(master)].map(async path => {
         const response = await fetch(`${FIREBASE_URL}/${path}.json`, { cache: 'no-store' });
         if (!response.ok) throw new Error('database');
         return response.json();
     }));
     // Пока шла загрузка, клиент мог выбрать другого мастера
     if (master !== $('master').value) return;
-    booked = Object.values(bookings || {});
+    booked = Object.values(bookings || {}); // только мастер, дата и время
     schedule = plan || {};
 }
 
@@ -166,17 +165,25 @@ async function send(waiting) {
             let url = `${FIREBASE_URL}/bookings.json`;
             const options = { method: 'POST', body: JSON.stringify(data) };
             if (!waiting) {
-                await load(); // свежие записи и график перед отправкой
+                await load(); // быстрая повторная проверка слота
                 if (!isFree(data.date, data.time)) throw new Error('busy');
                 const key = `${data.master}_${data.date}_${data.time.replace(':', '-')}`;
-                url = `${FIREBASE_URL}/bookings/${encodeURIComponent(key)}.json`;
-                // Запись создаётся, только если это время ещё пустое
-                options.method = 'PUT';
-                options.headers = { 'if-match': 'null_etag' };
+                // Слот и анкета пишутся вместе: правила базы не дадут занять слот дважды
+                url = `${FIREBASE_URL}/.json`;
+                options.method = 'PATCH';
+                options.body = JSON.stringify({
+                    [`bookings/${key}`]: data,
+                    [`busy/${key}`]: { master: data.master, date: data.date, time: data.time }
+                });
             }
             const response = await fetch(url, options);
-            if (response.status === 412) throw new Error('busy');
-            if (!response.ok) throw new Error('database');
+            if (!response.ok) {
+                if (!waiting) {
+                    await load();
+                    if (!isFree(data.date, data.time)) throw new Error('busy');
+                }
+                throw new Error('database');
+            }
         }
         if (hasBot) {
             const line = '━━━━━━━━━━━━━━';
@@ -192,17 +199,13 @@ async function send(waiting) {
                 `📅 <b>Дата:</b> ${waiting ? 'ближайшая свободная' : pretty(data.date)}`,
                 `🕒 <b>Время:</b> ${waiting ? 'по согласованию' : data.time}`
             ].join('\n');
-            const telegram = async (method, fields) => {
-                const response = await fetch('https://' + 'api.telegram.org/bot' + BOT_TOKEN + '/' + method, {
+            try {
+                const response = await fetch(TG_WORKER_URL, {
                     method: 'POST',
-                    body: new URLSearchParams({ chat_id: CHAT_ID, parse_mode: 'HTML', ...fields })
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ photo: PHOTO_URL, caption })
                 });
                 if (!response.ok) throw new Error('telegram');
-            };
-            try {
-                // Если фото не отправилось, шлём ту же карточку текстом
-                await telegram('sendPhoto', { photo: PHOTO_URL, caption })
-                    .catch(() => telegram('sendMessage', { text: caption }));
             } catch (error) {
                 // Если заявка уже в базе, она не потеряна
                 if (!hasDb) throw error;
