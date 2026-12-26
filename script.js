@@ -1,10 +1,11 @@
-// URL веб-приложения Google Apps Script (заканчивается на /exec)
-const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz8L1GUGzyCHRPY6OrZ7UuY2KrK2E8TUPY-S1Pgow2ghW52OeLnfH4YfkO1fsdOCTax1w/exec';
+// URL базы Firebase Realtime Database, без "/" в конце
+const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebasedatabase.app';
 // Токен бота от @BotFather (виден всем, кто откроет код сайта!)
 const BOT_TOKEN = '9022542008:AAH5WJe5szihTKexeb_Z25g-D282B_v_eOM';
 // ID чата, куда приходят заявки
 const CHAT_ID = '-5341334678';
 
+// Стандартный график, пока барбер не настроил свой
 const SLOTS = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30'];
 const SERVICES = {
     'Стрижки': [['Мужская стрижка', 45], ['Стрижка машинкой', 25], ['Детская стрижка', 35]],
@@ -19,9 +20,11 @@ const MASTERS = [
 ];
 
 const $ = id => document.getElementById(id);
-const hasSheet = GOOGLE_SCRIPT_URL.startsWith('https://');
+const hasDb = FIREBASE_URL.startsWith('https://');
 const hasBot = !BOT_TOKEN.startsWith('ВСТАВЬТЕ') && !CHAT_ID.startsWith('ВСТАВЬТЕ');
 let booked = [];
+let schedule = {};
+let failed = false;
 let date, time = '';
 let visible = 5;
 let loading = false;
@@ -32,10 +35,20 @@ const brest = (days = 0) => new Date(Date.now() + 3 * 3600000 + days * 86400000)
 const dayKey = i => brest(i).toISOString().slice(0, 10);
 const nowMinutes = () => brest().getUTCHours() * 60 + brest().getUTCMinutes();
 const toMinutes = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+// Часы мастера на дату; пустой массив означает выходной
+function slotsFor(d) {
+    const plan = schedule[$('master').value];
+    if (!plan) return SLOTS;
+    const weekday = String(new Date(d + 'T12:00Z').getUTCDay());
+    if (!(plan.days || '').split(',').includes(weekday)) return [];
+    if ((plan.closed || '').split(',').includes(d)) return [];
+    return (plan.slots || '').split(',').filter(Boolean);
+}
 const isFree = (d, t) =>
+    slotsFor(d).includes(t) &&
     !(d === dayKey(0) && toMinutes(t) - nowMinutes() < 30) &&
     !booked.some(b => b.master === $('master').value && b.date === d && b.time === t);
-const freeSlots = d => SLOTS.filter(t => isFree(d, t));
+const freeSlots = d => slotsFor(d).filter(t => isFree(d, t));
 const pretty = d => new Date(d + 'T12:00Z').toLocaleDateString('ru-RU',
     { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
@@ -64,14 +77,14 @@ function render() {
     const keys = Array.from({ length: visible }, (_, i) => dayKey(i));
     $('days').innerHTML = keys.map(d => {
         const n = freeSlots(d).length;
-        return `<button type="button" class="chip ${d === date ? 'active' : ''}" data-day="${d}">
-      ${pretty(d)}<small>${n ? 'Окон: ' + n : 'Нет мест'}</small></button>`;
+        return `<button type="button" class="chip ${d === date ? 'active' : ''}" data-day="${d}" ${slotsFor(d).length ? '' : 'disabled'}>
+      ${pretty(d)}<small>${!slotsFor(d).length ? 'Выходной' : n ? 'Окон: ' + n : 'Нет мест'}</small></button>`;
     }).join('') + (visible < 21 ? '<button type="button" class="chip" id="more">+ Ещё 5 дней</button>' : '');
     if (!isFree(date, time)) time = '';
-    $('slots').innerHTML = SLOTS.map(t =>
+    $('slots').innerHTML = slotsFor(date).map(t =>
         `<button type="button" class="chip ${t === time ? 'active' : ''}" data-time="${t}"
-     ${isFree(date, t) && !loading ? '' : 'disabled'}>${t}</button>`).join('');
-    $('submit').disabled = loading;
+     ${isFree(date, t) && !loading && !failed ? '' : 'disabled'}>${t}</button>`).join('');
+    $('submit').disabled = loading || failed;
 }
 
 // Если на выбранный день мест нет, переходим к ближайшему свободному
@@ -91,23 +104,33 @@ function autoJump() {
     $('hint').textContent = 'На выбранную дату мест нет, мы подобрали ближайший свободный день';
 }
 
+async function load() {
+    const [bookings, plans] = await Promise.all(['bookings', 'schedule'].map(async node => {
+        const response = await fetch(`${FIREBASE_URL}/${node}.json`, { cache: 'no-store' });
+        if (!response.ok) throw new Error(node);
+        return response.json();
+    }));
+    booked = Object.values(bookings || {});
+    schedule = plans || {};
+}
+
 async function refresh() {
     const id = ++requestId;
-    if (hasSheet) {
+    if (hasDb) {
         loading = true;
         $('loader').hidden = false;
         render();
+        let error = false;
         try {
-            const response = await fetch(GOOGLE_SCRIPT_URL + '?t=' + Date.now());
-            const data = await response.json();
-            if (!Array.isArray(data)) throw new Error();
-            if (id === requestId) booked = data;
+            await load();
         } catch {
-            toast('Не удалось обновить расписание. Проверьте интернет.');
+            error = true;
         }
         if (id !== requestId) return;
+        failed = error;
         loading = false;
         $('loader').hidden = true;
+        if (failed) toast('Не удалось загрузить расписание. Обновите страницу.');
     }
     autoJump();
     render();
@@ -119,42 +142,67 @@ async function send(waiting) {
     if (name.length < 2) return toast('Введите имя');
     if (phone.length !== 13) return toast('Введите номер полностью');
     if (!waiting && (!time || !isFree(date, time))) return toast('Выберите свободное время');
-
     const data = {
         type: waiting ? 'wait' : 'booking',
         master: $('master').value,
         service: $('service').value,
         date: waiting ? '' : date,
         time: waiting ? '' : time,
-        name,
-        phone
+        name, phone,
+        createdAt: new Date().toISOString()
     };
-
     const button = $(waiting ? 'waitBtn' : 'submit');
     const label = button.textContent;
     $('submit').disabled = $('waitBtn').disabled = true;
     button.textContent = 'Отправка...';
-
+    const safe = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
     try {
-        await fetch(GOOGLE_SCRIPT_URL, {
-            method: 'POST',
-            mode: 'no-cors',
-            body: JSON.stringify(data)
-        });
-
-        if (!waiting) {
-            booked.push({ master: data.master, date: data.date, time: data.time });
-            time = '';
-            render();
+        if (hasDb) {
+            let url = `${FIREBASE_URL}/bookings.json`;
+            const options = { method: 'POST', body: JSON.stringify(data) };
+            if (!waiting) {
+                await load(); // свежие записи и график перед отправкой
+                if (!isFree(data.date, data.time)) throw new Error('busy');
+                const key = `${data.master}_${data.date}_${data.time.replace(':', '-')}`;
+                url = `${FIREBASE_URL}/bookings/${encodeURIComponent(key)}.json`;
+                // Запись создаётся, только если это время ещё пустое
+                options.method = 'PUT';
+                options.headers = { 'if-match': 'null_etag' };
+            }
+            const response = await fetch(url, options);
+            if (response.status === 412) throw new Error('busy');
+            if (!response.ok) throw new Error('database');
         }
-        $('form').reset();
-        toast(waiting ? 'Вы добавлены в лист ожидания!' : 'Запись подтверждена! Ждём вас.');
-    } catch (err) {
-        toast('Не отправилось. Попробуйте ещё раз');
-    } finally {
-        $('submit').disabled = $('waitBtn').disabled = false;
-        button.textContent = label;
+        if (hasBot) {
+            const text = `<b>${waiting ? '[ЛИСТ ОЖИДАНИЯ]' : '✂️ Новая запись'}</b>\n` +
+                `Имя: ${safe(name)}\nТелефон: ${phone}\nМастер: ${data.master}\nУслуга: ${data.service}` +
+                (waiting ? '' : `\nКогда: ${pretty(date)}, ${time}`);
+            try {
+                const response = await fetch('https://' + 'api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
+                    method: 'POST',
+                    body: new URLSearchParams({ chat_id: CHAT_ID, text, parse_mode: 'HTML' })
+                });
+                if (!response.ok) throw new Error('telegram');
+            } catch (error) {
+                // Если заявка уже в таблице, она не потеряна
+                if (!hasDb) throw error;
+            }
+        }
+        if (!waiting) booked.push(data);
+        $('form').hidden = true;
+        $('done').hidden = false;
+        $('done').innerHTML = `<h3>${waiting ? 'Вы в листе ожидания' : 'Вы записаны'}</h3>
+      <p>${data.service}<br>Мастер: ${data.master}<br>${waiting ? 'Позвоним, когда освободится время.' : pretty(date) + ', ' + time}</p>
+      ${hasDb || hasBot ? '' : '<p class="hint">Демо-режим: заявка никуда не отправлена.</p>'}
+      <button type="button" class="btn wide" id="again">Новая запись</button>`;
+        time = '';
+    } catch (error) {
+        toast(error.message === 'busy' ? 'Это время только что заняли. Выберите другое.' : 'Не отправилось. Попробуйте ещё раз.');
+        if (error.message === 'busy') await refresh();
     }
+    button.textContent = label;
+    $('submit').disabled = $('waitBtn').disabled = false;
+    render();
 }
 
 $('service').innerHTML = Object.values(SERVICES).flat()
