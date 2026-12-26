@@ -6,16 +6,13 @@ const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebas
 const MASTERS = ['Артём', 'Максим', 'Илья'];
 const SERVICES = ['Мужская стрижка', 'Стрижка машинкой', 'Детская стрижка', 'Моделирование бороды',
     'Королевское бритье', 'Стрижка + борода', 'Комплекс «Отец и сын»'];
-const HOURS = ['09:00', '10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30', '21:30'];
-const DEFAULT_HOURS = HOURS.slice(1, 9);
-const WEEK = [['Пн', '1'], ['Вт', '2'], ['Ср', '3'], ['Чт', '4'], ['Пт', '5'], ['Сб', '6'], ['Вс', '0']];
+const DEFAULT_DAY = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30'];
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const day = (shift = 0) => new Date(Date.now() + 3 * 3600000 + shift * 86400000).toISOString().slice(0, 10);
 let bookings = {};
 let schedule = {};
-let draft;
 
 async function api(path, options = {}) {
     const response = await fetch(`${FIREBASE_URL}/${path}.json`, { cache: 'no-store', ...options });
@@ -39,7 +36,7 @@ async function load() {
     if (!FIREBASE_URL.startsWith('https://')) throw new Error('Вставьте FIREBASE_URL в admin.js');
     [bookings, schedule] = (await Promise.all([api('bookings'), api('schedule')])).map(x => x || {});
     renderCards();
-    renderTimes();
+    renderPlan();
 }
 
 function renderCards() {
@@ -59,33 +56,45 @@ function renderCards() {
     <button data-cancel="${esc(id)}">Отменить запись</button></article>`).join('') || '<p>Записей нет.</p>';
 }
 
-function renderTimes() {
-    const master = $('mMaster').value;
-    const date = $('mDate').value;
-    const hours = schedule[master] ? (schedule[master].slots || '').split(',').filter(Boolean) : DEFAULT_HOURS;
-    const taken = Object.values(bookings).filter(b => b.master === master && b.date === date).map(b => b.time);
-    // Барбер может записать и в свой выходной: это его решение
-    $('mTime').innerHTML = hours.filter(t => !taken.includes(t)).map(t => `<option>${t}</option>`).join('');
-}
-
-function openPlan() {
-    const plan = schedule[$('pMaster').value];
-    const split = text => (text || '').split(',').filter(Boolean);
-    draft = {
-        days: new Set(plan ? split(plan.days) : WEEK.map(w => w[1])),
-        slots: new Set(plan ? split(plan.slots) : DEFAULT_HOURS),
-        closed: new Set(plan ? split(plan.closed) : [])
-    };
-    renderPlan();
-}
+const windowsFor = (master, date) =>
+    Object.values(schedule[master]?.[date] || {}).filter(Boolean).sort();
 
 function renderPlan() {
-    $('weekdays').innerHTML = WEEK.map(([label, value]) =>
-        `<button data-set="days" data-value="${value}" class="${draft.days.has(value) ? 'on' : ''}">${label}</button>`).join('');
-    $('hours').innerHTML = HOURS.map(t =>
-        `<button data-set="slots" data-value="${t}" class="${draft.slots.has(t) ? 'on' : ''}">${t}</button>`).join('');
-    $('offList').innerHTML = [...draft.closed].sort().map(d =>
-        `<button class="wide" data-remove="${esc(d)}">${esc(d)} ✕ убрать</button>`).join('');
+    const master = $('pMaster').value;
+    const date = $('pDate').value;
+    const label = d => new Date(d + 'T12:00Z').toLocaleDateString('ru-RU',
+        { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+    $('dates').innerHTML = Array.from({ length: 14 }, (_, i) => day(i)).map(d =>
+        `<button data-date="${d}" class="${d === date ? 'on' : ''}">${label(d)}<br>
+     <small>окон: ${windowsFor(master, d).length}</small></button>`).join('');
+    $('dayTitle').textContent = label(date);
+    const open = windowsFor(master, date);
+    const taken = Object.values(bookings)
+        .filter(b => b.master === master && b.date === date).map(b => b.time);
+    // Брони показываем, даже если окно уже убрано из графика
+    $('windows').innerHTML = [...new Set([...open, ...taken])].sort().map(t => {
+        const busy = taken.includes(t);
+        const remove = open.includes(t);
+        return `<button class="${busy ? 'busy' : ''}" ${remove ? `data-remove="${esc(t)}"` : 'disabled'}>
+      ${esc(t)}${remove ? ' ×' : ''}${busy ? '<br><small>Занято клиентом</small>' : ''}</button>`;
+    }).join('') || '<p style="grid-column:1/-1">Выходной: окон нет.</p>';
+}
+
+// Читает свежий список, меняет его и сразу сохраняет в Firebase
+function changeDay(change, success) {
+    const master = $('pMaster').value;
+    const date = $('pDate').value;
+    if (!date || date < day()) return alert('Выберите сегодняшнюю или будущую дату');
+    if (changeDay.busy) return;
+    changeDay.busy = true;
+    run(async () => {
+        const path = `schedule/${encodeURIComponent(master)}/${date}`;
+        const current = Object.values(await api(path) || {}).filter(Boolean);
+        const next = [...new Set(change(current))].sort();
+        await api(path, { method: 'PUT', body: JSON.stringify(next) });
+        schedule[master] = { ...schedule[master], [date]: next };
+        renderPlan();
+    }, success).finally(() => { changeDay.busy = false; });
 }
 
 function enter() {
@@ -93,7 +102,6 @@ function enter() {
     $('app').hidden = false;
     run(async () => {
         await load();
-        openPlan();
     });
 }
 
@@ -101,7 +109,7 @@ const options = list => list.map(x => `<option>${x}</option>`).join('');
 ['mMaster', 'pMaster'].forEach(id => { $(id).innerHTML = options(MASTERS); });
 $('filter').innerHTML += options(MASTERS);
 $('mService').innerHTML = options(SERVICES);
-$('mDate').value = $('mDate').min = $('offDate').min = day();
+$('mDate').value = $('mDate').min = $('pDate').value = $('pDate').min = day();
 
 $('login').onsubmit = event => {
     event.preventDefault();
@@ -110,8 +118,7 @@ $('login').onsubmit = event => {
     enter();
 };
 $('period').onchange = $('filter').onchange = renderCards;
-$('mMaster').onchange = $('mDate').onchange = renderTimes;
-$('pMaster').onchange = openPlan;
+$('pMaster').onchange = $('pDate').onchange = renderPlan;
 
 $('manual').onsubmit = event => {
     event.preventDefault();
@@ -150,10 +157,7 @@ document.addEventListener('click', event => {
         $('plan').hidden = list;
         $('tabList').classList.toggle('on', list);
         $('tabPlan').classList.toggle('on', !list);
-        run(async () => {
-            await load();
-            if (!list) openPlan();
-        });
+        run(load);
     }
     if (el.id === 'toggle') $('manual').hidden = !$('manual').hidden;
     if (d.cancel && confirm('Отменить эту запись?')) {
@@ -162,30 +166,19 @@ document.addEventListener('click', event => {
             await load();
         }, 'Запись отменена');
     }
-    if (d.set) {
-        const set = draft[d.set];
-        set.has(d.value) ? set.delete(d.value) : set.add(d.value);
+    if (d.date) {
+        $('pDate').value = d.date;
         renderPlan();
     }
-    if (el.id === 'addOff' && $('offDate').value) {
-        draft.closed.add($('offDate').value);
-        renderPlan();
+    if (el.id === 'addTime') {
+        const time = $('newTime').value.slice(0, 5);
+        if (!time) return alert('Выберите время');
+        changeDay(list => [...list, time], 'Окно добавлено: ' + time);
     }
-    if (d.remove) {
-        draft.closed.delete(d.remove);
-        renderPlan();
-    }
-    if (el.id === 'save') {
-        const master = $('pMaster').value;
-        const plan = {
-            days: [...draft.days].join(','),
-            slots: [...draft.slots].sort().join(','),
-            closed: [...draft.closed].filter(x => x >= day()).join(',')
-        };
-        run(async () => {
-            await api('schedule/' + encodeURIComponent(master), { method: 'PUT', body: JSON.stringify(plan) });
-            schedule[master] = plan;
-        }, 'График сохранён: ' + master);
+    if (d.remove) changeDay(list => list.filter(t => t !== d.remove), 'Окно удалено');
+    if (el.id === 'fill') changeDay(list => [...list, ...DEFAULT_DAY], 'Стандартный день добавлен');
+    if (el.id === 'closeDay' && confirm('Убрать все окна на эту дату? Брони клиентов останутся.')) {
+        changeDay(() => [], 'День закрыт');
     }
 });
 

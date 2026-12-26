@@ -4,9 +4,10 @@ const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebas
 const BOT_TOKEN = '9022542008:AAH5WJe5szihTKexeb_Z25g-D282B_v_eOM';
 // ID чата, куда приходят заявки
 const CHAT_ID = '-5341334678';
-
-// Стандартный график, пока барбер не настроил свой
-const SLOTS = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30'];
+// Фото для уведомления в Telegram (Unsplash, автор Joshua Lawrence)
+const PHOTO_URL = 'https://images.unsplash.com/photo-1621645582931-d1d3e6564943?fm=jpg&q=80&w=1200&fit=crop';
+// Используется только в демо-режиме, пока FIREBASE_URL не заполнен
+const DEMO_SLOTS = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30'];
 const SERVICES = {
     'Стрижки': [['Мужская стрижка', 45], ['Стрижка машинкой', 25], ['Детская стрижка', 35]],
     'Борода и бритье': [['Моделирование бороды', 35], ['Королевское бритье', 40]],
@@ -35,15 +36,10 @@ const brest = (days = 0) => new Date(Date.now() + 3 * 3600000 + days * 86400000)
 const dayKey = i => brest(i).toISOString().slice(0, 10);
 const nowMinutes = () => brest().getUTCHours() * 60 + brest().getUTCMinutes();
 const toMinutes = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
-// Часы мастера на дату; пустой массив означает выходной
-function slotsFor(d) {
-    const plan = schedule[$('master').value];
-    if (!plan) return SLOTS;
-    const weekday = String(new Date(d + 'T12:00Z').getUTCDay());
-    if (!(plan.days || '').split(',').includes(weekday)) return [];
-    if ((plan.closed || '').split(',').includes(d)) return [];
-    return (plan.slots || '').split(',').filter(Boolean);
-}
+// Окна, открытые барбером на дату; пустой массив означает выходной
+const slotsFor = d => hasDb
+    ? Object.values(schedule[d] || {}).filter(Boolean).sort()
+    : DEMO_SLOTS;
 const isFree = (d, t) =>
     slotsFor(d).includes(t) &&
     !(d === dayKey(0) && toMinutes(t) - nowMinutes() < 30) &&
@@ -77,13 +73,15 @@ function render() {
     const keys = Array.from({ length: visible }, (_, i) => dayKey(i));
     $('days').innerHTML = keys.map(d => {
         const n = freeSlots(d).length;
-        return `<button type="button" class="chip ${d === date ? 'active' : ''}" data-day="${d}" ${slotsFor(d).length ? '' : 'disabled'}>
-      ${pretty(d)}<small>${!slotsFor(d).length ? 'Выходной' : n ? 'Окон: ' + n : 'Нет мест'}</small></button>`;
+        return `<button type="button" class="chip ${d === date ? 'active' : ''}" data-day="${d}">
+      ${pretty(d)}<small>${n ? 'Окон: ' + n : slotsFor(d).length ? 'Нет мест' : 'Выходной'}</small></button>`;
     }).join('') + (visible < 21 ? '<button type="button" class="chip" id="more">+ Ещё 5 дней</button>' : '');
     if (!isFree(date, time)) time = '';
-    $('slots').innerHTML = slotsFor(date).map(t =>
-        `<button type="button" class="chip ${t === time ? 'active' : ''}" data-time="${t}"
-     ${isFree(date, t) && !loading && !failed ? '' : 'disabled'}>${t}</button>`).join('');
+    // Занятые и прошедшие часы клиенту не показываем
+    const free = freeSlots(date);
+    $('slots').innerHTML = loading || failed ? '' : free.map(t =>
+        `<button type="button" class="chip ${t === time ? 'active' : ''}" data-time="${t}">${t}</button>`).join('') ||
+        '<p style="grid-column:1/-1">На этот день свободных окон нет. Можно записаться в лист ожидания.</p>';
     $('submit').disabled = loading || failed;
 }
 
@@ -105,17 +103,23 @@ function autoJump() {
 }
 
 async function load() {
-    const [bookings, plans] = await Promise.all(['bookings', 'schedule'].map(async node => {
-        const response = await fetch(`${FIREBASE_URL}/${node}.json`, { cache: 'no-store' });
-        if (!response.ok) throw new Error(node);
+    const master = $('master').value;
+    const [bookings, plan] = await Promise.all(['bookings', 'schedule/' + encodeURIComponent(master)].map(async path => {
+        const response = await fetch(`${FIREBASE_URL}/${path}.json`, { cache: 'no-store' });
+        if (!response.ok) throw new Error('database');
         return response.json();
     }));
+    // Пока шла загрузка, клиент мог выбрать другого мастера
+    if (master !== $('master').value) return;
     booked = Object.values(bookings || {});
-    schedule = plans || {};
+    schedule = plan || {};
 }
 
-async function refresh() {
+// jump: перейти на ближайший день с окнами (при открытии и смене мастера)
+async function refresh(jump = false) {
     const id = ++requestId;
+    refresh.jump ||= jump;
+    $('hint').hidden = true;
     if (hasDb) {
         loading = true;
         $('loader').hidden = false;
@@ -132,7 +136,8 @@ async function refresh() {
         $('loader').hidden = true;
         if (failed) toast('Не удалось загрузить расписание. Обновите страницу.');
     }
-    autoJump();
+    if (refresh.jump && !failed) autoJump();
+    refresh.jump = false;
     render();
 }
 
@@ -174,17 +179,32 @@ async function send(waiting) {
             if (!response.ok) throw new Error('database');
         }
         if (hasBot) {
-            const text = `<b>${waiting ? '[ЛИСТ ОЖИДАНИЯ]' : '✂️ Новая запись'}</b>\n` +
-                `Имя: ${safe(name)}\nТелефон: ${phone}\nМастер: ${data.master}\nУслуга: ${data.service}` +
-                (waiting ? '' : `\nКогда: ${pretty(date)}, ${time}`);
-            try {
-                const response = await fetch('https://' + 'api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
+            const line = '━━━━━━━━━━━━━━';
+            const caption = [
+                `<b>${waiting ? '⏳ [ЛИСТ ОЖИДАНИЯ]' : '✂️ НОВАЯ ЗАПИСЬ'}</b>`,
+                '<b>BLADE &amp; TIMBER</b>',
+                line,
+                `👤 <b>Клиент:</b> ${safe(name)}`,
+                `📞 <b>Телефон:</b> ${phone}`,
+                line,
+                `💈 <b>Услуга:</b> ${safe(data.service)}`,
+                `🧔 <b>Мастер:</b> ${data.master}`,
+                `📅 <b>Дата:</b> ${waiting ? 'ближайшая свободная' : pretty(data.date)}`,
+                `🕒 <b>Время:</b> ${waiting ? 'по согласованию' : data.time}`
+            ].join('\n');
+            const telegram = async (method, fields) => {
+                const response = await fetch('https://' + 'api.telegram.org/bot' + BOT_TOKEN + '/' + method, {
                     method: 'POST',
-                    body: new URLSearchParams({ chat_id: CHAT_ID, text, parse_mode: 'HTML' })
+                    body: new URLSearchParams({ chat_id: CHAT_ID, parse_mode: 'HTML', ...fields })
                 });
                 if (!response.ok) throw new Error('telegram');
+            };
+            try {
+                // Если фото не отправилось, шлём ту же карточку текстом
+                await telegram('sendPhoto', { photo: PHOTO_URL, caption })
+                    .catch(() => telegram('sendMessage', { text: caption }));
             } catch (error) {
-                // Если заявка уже в таблице, она не потеряна
+                // Если заявка уже в базе, она не потеряна
                 if (!hasDb) throw error;
             }
         }
@@ -224,7 +244,7 @@ document.addEventListener('click', event => {
         if (d.service) $('service').value = d.service;
         if (d.master) {
             $('master').value = d.master;
-            refresh();
+            refresh(true);
         }
         $('booking').scrollIntoView();
     }
@@ -254,7 +274,7 @@ document.addEventListener('click', event => {
         } else fail();
     }
 });
-$('master').addEventListener('change', refresh);
+$('master').addEventListener('change', () => refresh(true));
 $('form').addEventListener('submit', event => {
     event.preventDefault();
     send(false);
@@ -275,7 +295,7 @@ $('phone').addEventListener('focus', e => { e.target.value ||= '+375 ('; });
 date = dayKey(0);
 showServices('Стрижки');
 updateStatus();
-refresh();
+refresh(true);
 setInterval(() => {
     updateStatus();
     if (date < dayKey(0)) date = dayKey(0);

@@ -80,6 +80,24 @@
         a {
             color: #D97706;
         }
+
+        .days {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 8px;
+            margin-bottom: 8px;
+        }
+
+        .days button {
+            flex-shrink: 0;
+        }
+
+        .busy {
+            border-color: #D97706;
+            color: #FBBF24;
+            font-size: 14px;
+        }
     </style>
 </head>
 
@@ -114,7 +132,7 @@
                 <select id="mMaster"></select>
                 <select id="mService"></select>
                 <input id="mDate" type="date" required>
-                <select id="mTime" required></select>
+                <input id="mTime" type="time" step="60" required>
                 <input id="mName" placeholder="Имя" required maxlength="50">
                 <input id="mPhone" type="tel" placeholder="Телефон (необязательно)">
                 <button class="primary wide">Записать</button>
@@ -124,17 +142,16 @@
 
         <section id="plan" hidden>
             <select id="pMaster"></select>
-            <h3>Рабочие дни</h3>
-            <div class="grid" id="weekdays"></div>
-            <h3>Рабочие часы</h3>
-            <div class="grid" id="hours"></div>
-            <h3>Закрыть конкретную дату</h3>
+            <div class="days" id="dates"></div>
+            <input id="pDate" type="date">
+            <h3 id="dayTitle"></h3>
             <div class="row">
-                <input id="offDate" type="date">
-                <button id="addOff">Сделать выходным</button>
+                <input id="newTime" type="time" step="60">
+                <button id="addTime" class="primary">+ Добавить окно</button>
             </div>
-            <div id="offList"></div>
-            <button id="save" class="primary wide">Сохранить график</button>
+            <div class="grid" id="windows"></div>
+            <button id="fill" class="wide">Заполнить стандартный день</button>
+            <button id="closeDay" class="wide">Закрыть день (Выходной)</button>
         </section>
     </main>
     <script src="admin.js"></script>
