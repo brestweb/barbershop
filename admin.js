@@ -1,5 +1,5 @@
 // Web API Key из настроек проекта Firebase (не секрет)
-const FIREBASE_API_KEY = '9ea5aUSccJXIYQUyUhAWvcVAR4V2';
+const FIREBASE_API_KEY = 'AIzaSyCmpCy4sIFOy0fH0NZwa_feo2O2bHqcTTE';
 // Тот же URL, что и в script.js
 const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebasedatabase.app';
 
