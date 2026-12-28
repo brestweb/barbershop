@@ -20,14 +20,23 @@ const DEFAULT_DAY = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:0
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const day = (shift = 0) => new Date(Date.now() + 3 * 3600000 + shift * 86400000).toISOString().slice(0, 10);
+// Дата устройства в формате YYYY-MM-DD (без перевода в UTC)
+const pad = n => String(n).padStart(2, '0');
+const localDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const day = (shift = 0) => {
+    const d = new Date();
+    d.setDate(d.getDate() + shift);
+    return localDate(d);
+};
 let bookings = {};
 let schedule = {};
 
 let session = JSON.parse(localStorage.getItem('session') || 'null');
 
 function saveSession(idToken, refreshToken, seconds) {
-    session = { idToken, refreshToken, expires: Date.now() + (seconds - 60) * 1000 };
+    // Обновляем через 50 минут, не дожидаясь конца часового срока
+    session = { idToken, refreshToken, expires: Date.now() + Math.min(seconds - 60, 3000) * 1000 };
+    session.v = 2;
     localStorage.setItem('session', JSON.stringify(session));
 }
 
@@ -40,9 +49,20 @@ function logout() {
     $('login').hidden = false;
 }
 
+let refreshing = null;
+
 async function getToken(force = false) {
-    if (!session) throw new Error('Войдите заново');
-    if (!force && Date.now() < session.expires) return session.idToken;
+    if (!session?.refreshToken) {
+        logout();
+        throw new Error('Войдите заново');
+    }
+    if (!force && session.v === 2 && session.idToken && Date.now() < session.expires) return session.idToken;
+    // Параллельные запросы ждут одно общее обновление
+    refreshing ||= renewToken().finally(() => { refreshing = null; });
+    return refreshing;
+}
+
+async function renewToken() {
     const response = await fetch(`https://securetoken.googleapis.com/v1/token?key=${FIREBASE_API_KEY}`, {
         method: 'POST',
         body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: session.refreshToken })
@@ -57,13 +77,30 @@ async function getToken(force = false) {
     return session.idToken;
 }
 
-async function api(path, options = {}) {
-    const auth = encodeURIComponent(await getToken());
-    const response = await fetch(`${FIREBASE_URL}/${path}.json?auth=${auth}`, { cache: 'no-store', ...options });
-    if (response.status === 401 || response.status === 403) {
-        throw new Error('База отклонила запрос: время уже занято или нет прав');
+// UID из токена: именно он должен стоять в правилах базы
+function tokenUid() {
+    try {
+        return JSON.parse(atob(session.idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).user_id;
+    } catch {
+        return 'неизвестен';
     }
-    if (!response.ok) throw new Error('Ошибка базы: ' + response.status);
+}
+
+async function api(path, options = {}) {
+    const request = async force => {
+        const auth = encodeURIComponent(await getToken(force));
+        return fetch(`${FIREBASE_URL}/${path}.json?auth=${auth}`, { cache: 'no-store', ...options });
+    };
+    let response = await request(false);
+    // Токен мог стать недействительным раньше срока: обновляем и повторяем один раз
+    if (response.status === 401 || response.status === 403) response = await request(true);
+    if (!response.ok) {
+        const details = (await response.json().catch(() => null))?.error || response.status;
+        const hint = response.status === 401 || response.status === 403
+            ? `. Проверьте, что правила опубликованы и в них указан UID ${tokenUid()}. При записи клиента: возможно, время уже занято`
+            : '';
+        throw new Error(`Ошибка базы (${path || 'запись'}): ${details}${hint}`);
+    }
     return response.json();
 }
 
@@ -119,10 +156,11 @@ function renderCatalog() {
     <button data-delservice="${esc(x.name)}">Удалить</button></div></div>`).join('');
 }
 
-// Удаляет прошедшие записи и окна одним запросом. Время берётся по Бресту
+// Удаляет прошедшие записи и окна одним запросом. Время берётся с устройства
 async function cleanup(busy) {
-    const now = new Date(Date.now() + 3 * 3600000).toISOString();
-    const past = (date, time) => /^\d{4}-\d\d-\d\d$/.test(date) && `${date}T${time}` <= now.slice(0, 16);
+    const d = new Date();
+    const now = `${localDate(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const past = (date, time) => /^\d{4}-\d\d-\d\d$/.test(date) && `${date}T${time}` <= now;
     const changes = {};
     for (const [id, b] of Object.entries(bookings)) {
         if (b.type === 'booking' && past(b.date, b.time)) {
