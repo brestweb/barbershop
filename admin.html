@@ -117,7 +117,9 @@
         <div class="row">
             <button id="tabList" class="on">Записи клиентов</button>
             <button id="tabPlan">График и часы</button>
+            <button id="tabCatalog">Услуги и мастера</button>
         </div>
+        <button id="reload" class="wide">↻ Обновить</button>
         <p id="message" role="status"></p>
 
         <section id="list">
@@ -157,6 +159,29 @@
             <div class="grid" id="windows"></div>
             <button id="fill" class="wide">Заполнить стандартный день</button>
             <button id="closeDay" class="wide">Закрыть день (Выходной)</button>
+        </section>
+        <section id="catalog" hidden>
+            <h3>Мастера</h3>
+            <div id="masterList"></div>
+            <form id="addMaster" class="card">
+                <input id="nName" placeholder="Имя" required maxlength="50">
+                <input id="nRole" placeholder="Должность / описание" required maxlength="120">
+                <input id="nPhoto" type="url" placeholder="Ссылка на фото (https://)">
+                <input id="nInsta" type="url" placeholder="Instagram (необязательно)">
+                <button class="primary wide">Добавить мастера</button>
+            </form>
+            <h3>Услуги и цены</h3>
+            <div id="serviceList"></div>
+            <form id="addService" class="card">
+                <input id="sCategory" placeholder="Категория" list="categories" required maxlength="50">
+                <datalist id="categories"></datalist>
+                <input id="sName" placeholder="Название услуги" required maxlength="50">
+                <input id="sPrice" type="number" inputmode="decimal" min="0" step="any" placeholder="Цена, BYN"
+                    required>
+                <input id="sDuration" type="number" inputmode="numeric" min="1" placeholder="Длительность, мин"
+                    required>
+                <button class="primary wide">Добавить услугу</button>
+            </form>
         </section>
         <button id="logout" class="wide">Выйти</button>
     </main>

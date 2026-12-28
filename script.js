@@ -2,22 +2,25 @@
 const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebasedatabase.app';
 // Адрес Cloudflare Worker: токен бота хранится только там
 const TG_WORKER_URL = 'https://barbershop.slavamatsk.workers.dev';
-
 // Фото для уведомления в Telegram (Unsplash, автор Joshua Lawrence)
 const PHOTO_URL = 'https://images.unsplash.com/photo-1621645582931-d1d3e6564943?fm=jpg&q=80&w=1200&fit=crop';
 // Используется только в демо-режиме, пока FIREBASE_URL не заполнен
 const DEMO_SLOTS = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30'];
-const SERVICES = {
-    'Стрижки': [['Мужская стрижка', 45], ['Стрижка машинкой', 25], ['Детская стрижка', 35]],
-    'Борода и бритье': [['Моделирование бороды', 35], ['Королевское бритье', 40]],
-    'Комплексы': [['Стрижка + борода', 70], ['Комплекс «Отец и сын»', 70]]
+// Стандартный каталог: показывается, пока в базе пусто
+const DEFAULT_CATALOG = {
+    masters: [
+        { name: 'Артём', role: 'Top Barber, стаж 8 лет. Фейды и сложные переходы', photo: '', instagram: 'https://instagram.com/' },
+        { name: 'Максим', role: 'Senior Barber, стаж 5 лет. Борода и королевское бритье', photo: '', instagram: 'https://instagram.com/' },
+        { name: 'Илья', role: 'Barber, стаж 2 года. Кропы и классика', photo: '', instagram: 'https://instagram.com/' }
+    ],
+    services: [
+        ['Стрижки', 'Мужская стрижка', 45], ['Стрижки', 'Стрижка машинкой', 25], ['Стрижки', 'Детская стрижка', 35],
+        ['Борода и бритье', 'Моделирование бороды', 35], ['Борода и бритье', 'Королевское бритье', 40],
+        ['Комплексы', 'Стрижка + борода', 70], ['Комплексы', 'Комплекс «Отец и сын»', 70]
+    ].map(([category, name, price]) => ({ category, name, price, duration: '' }))
 };
-// name, грейд, стаж, специализация, Instagram
-const MASTERS = [
-    ['Артём', 'Top Barber', '8 лет', 'Фейды и сложные переходы', 'https://instagram.com/'],
-    ['Максим', 'Senior Barber', '5 лет', 'Борода и королевское бритье', 'https://instagram.com/'],
-    ['Илья', 'Barber', '2 года', 'Кропы и классика', 'https://instagram.com/']
-];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+let catalog = DEFAULT_CATALOG;
 
 const $ = id => document.getElementById(id);
 const hasDb = FIREBASE_URL.startsWith('https://');
@@ -60,12 +63,56 @@ function updateStatus() {
     $('status').classList.toggle('open', open);
 }
 
+const meta = x => `${esc(x.price)} BYN${x.duration ? ', ' + esc(x.duration) + ' мин' : ''}`;
+
 function showServices(category) {
-    $('tabs').innerHTML = Object.keys(SERVICES).map(c =>
-        `<button type="button" class="chip ${c === category ? 'active' : ''}" data-tab="${c}">${c}</button>`).join('');
-    $('serviceList').innerHTML = SERVICES[category].map(([name, price]) =>
-        `<div class="card row"><div><h3>${name}</h3><small>${price} BYN</small></div>
-     <button type="button" class="btn small" data-service="${name}">Выбрать</button></div>`).join('');
+    const categories = [...new Set(catalog.services.map(x => x.category))];
+    if (!categories.includes(category)) category = categories[0];
+    $('tabs').innerHTML = categories.map(c =>
+        `<button type="button" class="chip ${c === category ? 'active' : ''}" data-tab="${esc(c)}">${esc(c)}</button>`).join('');
+    $('serviceList').innerHTML = catalog.services.filter(x => x.category === category).map(x =>
+        `<div class="card row"><div><h3>${esc(x.name)}</h3><small>${meta(x)}</small></div>
+     <button type="button" class="btn small" data-service="${esc(x.name)}">Выбрать</button></div>`).join('');
+}
+
+function renderCatalog() {
+    const chosen = [$('service').value, $('master').value];
+    $('service').innerHTML = catalog.services.map(x =>
+        `<option value="${esc(x.name)}">${esc(x.name)}, ${meta(x)}</option>`).join('');
+    $('master').innerHTML = catalog.masters.map(m => `<option>${esc(m.name)}</option>`).join('');
+    if (catalog.services.some(x => x.name === chosen[0])) $('service').value = chosen[0];
+    if (catalog.masters.some(m => m.name === chosen[1])) $('master').value = chosen[1];
+    $('masterList').innerHTML = catalog.masters.map(m => {
+        const photo = /^https:\/\//.test(m.photo)
+            ? `<img src="${esc(m.photo)}" alt="" onerror="this.remove()" style="grid-area:1/1;width:100%;height:150px;object-fit:cover">` : '';
+        const link = /^https:\/\//.test(m.instagram)
+            ? `<br><a href="${esc(m.instagram)}" target="_blank" rel="noopener">Instagram</a>` : '';
+        return `<article class="card">
+      <div class="avatar" style="overflow:hidden"><span style="grid-area:1/1">${esc(m.name[0])}</span>${photo}</div>
+      <h3>${esc(m.name)}</h3><p>${esc(m.role)}${link}</p>
+      <button type="button" class="btn wide" data-master="${esc(m.name)}">Записаться к мастеру</button></article>`;
+    }).join('');
+    showServices();
+}
+
+async function loadCatalog() {
+    if (!hasDb) return;
+    try {
+        const response = await fetch(`${FIREBASE_URL}/catalog.json`, { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json() || {};
+        const list = (value, fallback) => {
+            const items = Object.values(value || {}).filter(x => x && x.name);
+            return items.length ? items : fallback;
+        };
+        catalog = {
+            masters: list(data.masters, DEFAULT_CATALOG.masters),
+            services: list(data.services, DEFAULT_CATALOG.services)
+        };
+        renderCatalog();
+    } catch {
+        // Нет связи: остаётся стандартный каталог
+    }
 }
 
 function render() {
@@ -228,14 +275,6 @@ async function send(waiting) {
     render();
 }
 
-$('service').innerHTML = Object.values(SERVICES).flat()
-    .map(([n, p]) => `<option value="${n}">${n}, ${p} BYN</option>`).join('');
-$('master').innerHTML = MASTERS.map(m => `<option>${m[0]}</option>`).join('');
-$('masterList').innerHTML = MASTERS.map(([name, grade, exp, skill, link]) =>
-    `<article class="card"><div class="avatar">${name[0]}</div><h3>${name}</h3>
-   <p>${grade}, стаж ${exp}<br>${skill}<br><a href="${link}" target="_blank" rel="noopener">Instagram</a></p>
-   <button type="button" class="btn wide" data-master="${name}">Записаться к мастеру</button></article>`).join('');
-
 document.addEventListener('click', event => {
     const el = event.target.closest('button');
     if (!el) return;
@@ -296,9 +335,11 @@ $('phone').addEventListener('input', event => {
 $('phone').addEventListener('focus', e => { e.target.value ||= '+375 ('; });
 
 date = dayKey(0);
-showServices('Стрижки');
+renderCatalog();
 updateStatus();
-refresh(true);
+loading = hasDb;
+render();
+loadCatalog().then(() => refresh(true));
 setInterval(() => {
     updateStatus();
     if (date < dayKey(0)) date = dayKey(0);

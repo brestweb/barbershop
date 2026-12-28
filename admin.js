@@ -2,11 +2,20 @@
 const FIREBASE_API_KEY = 'AIzaSyCmpCy4s1FDy0FHDN2Ws_feo2O2bHqdTTE';
 // Тот же URL, что и в script.js
 const FIREBASE_URL = 'https://barbershop-eb185-default-rtdb.europe-west1.firebasedatabase.app';
-
-// Имена и услуги должны совпадать с script.js
-const MASTERS = ['Артём', 'Максим', 'Илья'];
-const SERVICES = ['Мужская стрижка', 'Стрижка машинкой', 'Детская стрижка', 'Моделирование бороды',
-    'Королевское бритье', 'Стрижка + борода', 'Комплекс «Отец и сын»'];
+// Стандартный каталог: показывается, пока в базе пусто
+const DEFAULT_CATALOG = {
+    masters: [
+        { name: 'Артём', role: 'Top Barber, стаж 8 лет. Фейды и сложные переходы', photo: '', instagram: 'https://instagram.com/' },
+        { name: 'Максим', role: 'Senior Barber, стаж 5 лет. Борода и королевское бритье', photo: '', instagram: 'https://instagram.com/' },
+        { name: 'Илья', role: 'Barber, стаж 2 года. Кропы и классика', photo: '', instagram: 'https://instagram.com/' }
+    ],
+    services: [
+        ['Стрижки', 'Мужская стрижка', 45], ['Стрижки', 'Стрижка машинкой', 25], ['Стрижки', 'Детская стрижка', 35],
+        ['Борода и бритье', 'Моделирование бороды', 35], ['Борода и бритье', 'Королевское бритье', 40],
+        ['Комплексы', 'Стрижка + борода', 70], ['Комплексы', 'Комплекс «Отец и сын»', 70]
+    ].map(([category, name, price]) => ({ category, name, price, duration: '' }))
+};
+let catalog = DEFAULT_CATALOG;
 const DEFAULT_DAY = ['10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00', '20:30'];
 
 const $ = id => document.getElementById(id);
@@ -72,11 +81,81 @@ async function run(task, success = '') {
     }
 }
 
+// Читает свежий каталог, меняет и сохраняет. Пустые списки заполняет стандартными
+async function syncCatalog(change) {
+    const data = await api('catalog') || {};
+    const list = key => {
+        const items = Object.values(data[key] || {}).filter(Boolean);
+        return items.length ? items : [...DEFAULT_CATALOG[key]];
+    };
+    const next = { masters: list('masters'), services: list('services') };
+    const empty = !data.masters || !data.services;
+    if (change) change(next);
+    if (change || empty) await api('catalog', { method: 'PUT', body: JSON.stringify(next) });
+    catalog = next;
+    renderCatalog();
+}
+
+function renderCatalog() {
+    const names = catalog.masters.map(m => m.name);
+    const fill = (id, list, first = '') => {
+        const chosen = $(id).value;
+        $(id).innerHTML = first + list.map(x => `<option>${esc(x)}</option>`).join('');
+        if (list.includes(chosen)) $(id).value = chosen;
+    };
+    fill('mMaster', names);
+    fill('pMaster', names);
+    fill('filter', names, '<option value="">Все мастера</option>');
+    fill('mService', catalog.services.map(x => x.name));
+    $('categories').innerHTML = [...new Set(catalog.services.map(x => x.category))]
+        .map(c => `<option value="${esc(c)}">`).join('');
+    $('masterList').innerHTML = catalog.masters.map(m => `<div class="card">
+    <b>${esc(m.name)}</b><br>${esc(m.role)}<br>
+    <button data-delmaster="${esc(m.name)}">Удалить</button></div>`).join('');
+    $('serviceList').innerHTML = catalog.services.map(x => `<div class="card">
+    <b>${esc(x.name)}</b><br><small>${esc(x.category)}${x.duration ? ', ' + esc(x.duration) + ' мин' : ''}</small>
+    <div class="row"><input type="number" min="0" step="any" value="${esc(x.price)}" aria-label="Цена, BYN">
+    <button data-price="${esc(x.name)}">Сохранить</button>
+    <button data-delservice="${esc(x.name)}">Удалить</button></div></div>`).join('');
+}
+
+// Удаляет прошедшие записи и окна одним запросом. Время берётся по Бресту
+async function cleanup(busy) {
+    const now = new Date(Date.now() + 3 * 3600000).toISOString();
+    const past = (date, time) => /^\d{4}-\d\d-\d\d$/.test(date) && `${date}T${time}` <= now.slice(0, 16);
+    const changes = {};
+    for (const [id, b] of Object.entries(bookings)) {
+        if (b.type === 'booking' && past(b.date, b.time)) {
+            changes[`bookings/${id}`] = changes[`busy/${id}`] = null;
+            delete bookings[id];
+        }
+    }
+    for (const [id, b] of Object.entries(busy)) {
+        if (past(b.date, b.time)) {
+            changes[`busy/${id}`] = null;
+            delete busy[id];
+        }
+    }
+    for (const [master, dates] of Object.entries(schedule)) {
+        for (const [date, value] of Object.entries(dates || {})) {
+            if (!/^\d{4}-\d\d-\d\d$/.test(date)) continue;
+            const times = Object.values(value || {}).filter(Boolean);
+            const left = times.filter(t => !past(date, t));
+            if (left.length === times.length) continue;
+            changes[`schedule/${master}/${date}`] = left.length ? left : null;
+            if (left.length) dates[date] = left;
+            else delete dates[date];
+        }
+    }
+    if (Object.keys(changes).length) await api('', { method: 'PATCH', body: JSON.stringify(changes) });
+}
+
 async function load() {
     if (!FIREBASE_URL.startsWith('https://')) throw new Error('Вставьте FIREBASE_URL в admin.js');
     let busy;
     [bookings, schedule, busy] = (await Promise.all(['bookings', 'schedule', 'busy'].map(p => api(p))))
         .map(x => x || {});
+    await cleanup(busy);
     // Старые записи без отметки о занятости: добавляем её
     for (const b of Object.values(bookings)) {
         if (b.type === 'booking' && b.date >= day() && !busy[slotKey(b)]) {
@@ -84,6 +163,7 @@ async function load() {
             busy[slotKey(b)] = slotOf(b);
         }
     }
+    await syncCatalog();
     renderCards();
     renderPlan();
 }
@@ -154,10 +234,7 @@ function enter() {
     });
 }
 
-const options = list => list.map(x => `<option>${x}</option>`).join('');
-['mMaster', 'pMaster'].forEach(id => { $(id).innerHTML = options(MASTERS); });
-$('filter').innerHTML += options(MASTERS);
-$('mService').innerHTML = options(SERVICES);
+renderCatalog();
 $('mDate').value = $('mDate').min = $('pDate').value = $('pDate').min = day();
 
 $('login').onsubmit = async event => {
@@ -213,13 +290,31 @@ document.addEventListener('click', event => {
     if (!el) return;
     if (el.id === 'logout') return logout();
     const d = el.dataset;
-    if (el.id === 'tabList' || el.id === 'tabPlan') {
-        const list = el.id === 'tabList';
-        $('list').hidden = !list;
-        $('plan').hidden = list;
-        $('tabList').classList.toggle('on', list);
-        $('tabPlan').classList.toggle('on', !list);
+    const tabs = { tabList: 'list', tabPlan: 'plan', tabCatalog: 'catalog' };
+    if (tabs[el.id]) {
+        Object.entries(tabs).forEach(([button, section]) => {
+            $(button).classList.toggle('on', button === el.id);
+            $(section).hidden = button !== el.id;
+        });
         run(load);
+    }
+    if (el.id === 'reload') run(load, 'Обновлено');
+    if (d.price) {
+        const value = el.parentElement.querySelector('input').value;
+        if (value === '' || Number(value) < 0) return alert('Укажите цену');
+        run(() => syncCatalog(c => {
+            c.services = c.services.map(x => x.name === d.price ? { ...x, price: Number(value) } : x);
+        }), 'Цена сохранена');
+    }
+    if (d.delservice && confirm(`Удалить услугу «${d.delservice}»?`)) {
+        if (catalog.services.length < 2) return alert('Нужна хотя бы одна услуга');
+        run(() => syncCatalog(c => { c.services = c.services.filter(x => x.name !== d.delservice); }), 'Услуга удалена');
+    }
+    if (d.delmaster) {
+        if (catalog.masters.length < 2) return alert('Нужен хотя бы один мастер');
+        const count = Object.values(bookings).filter(b => b.master === d.delmaster).length;
+        if (!confirm(`Удалить мастера ${d.delmaster}? Его заявок: ${count}, они останутся в списке.`)) return;
+        run(() => syncCatalog(c => { c.masters = c.masters.filter(m => m.name !== d.delmaster); }), 'Мастер удалён');
     }
     if (el.id === 'toggle') $('manual').hidden = !$('manual').hidden;
     if (d.cancel && confirm('Отменить эту запись?')) {
@@ -247,6 +342,31 @@ document.addEventListener('click', event => {
         changeDay(() => [], 'День закрыт');
     }
 });
+
+function addItem(form, key, item) {
+    // Эти знаки запрещены в ключах Firebase
+    if (!item.name || /[.#$\[\]\/]/.test(item.name)) return alert('Название без знаков . # $ [ ] /');
+    run(async () => {
+        await syncCatalog(c => {
+            if (c[key].some(x => x.name === item.name)) throw new Error('Такое название уже есть');
+            c[key].push(item);
+        });
+        form.reset();
+    }, 'Добавлено');
+}
+const value = id => $(id).value.trim();
+$('addMaster').onsubmit = event => {
+    event.preventDefault();
+    addItem(event.target, 'masters',
+        { name: value('nName'), role: value('nRole'), photo: value('nPhoto'), instagram: value('nInsta') });
+};
+$('addService').onsubmit = event => {
+    event.preventDefault();
+    addItem(event.target, 'services', {
+        category: value('sCategory'), name: value('sName'),
+        price: Number(value('sPrice')), duration: Number(value('sDuration'))
+    });
+};
 
 // Тихий вход по сохранённому токену
 if (session) {
